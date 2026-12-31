@@ -20,7 +20,7 @@ const initial=()=>({employees:fixedRoster.map(p=>({...p})),days:{},manualStatuse
 function migrateManualStatuses(d){if(d.manualStatuses&&typeof d.manualStatuses==='object')return d.manualStatuses;let out={};for(const [date,rec] of Object.entries(d.days||{}))for(const [id,status] of Object.entries(rec||{}))if(['出差','請假','忘記打卡'].includes(status))(out[date]??={})[id]=status;return out}
 function load(){try{const d=JSON.parse(localStorage.getItem(KEY));if(d&&Array.isArray(d.employees)&&d.days&&!d.demo){if(d.version===2)return {...d,employees:d.employees.map(p=>configRoster.forcedDepartments[nameKey(p.name)]?{...p,dept:configRoster.forcedDepartments[nameKey(p.name)]}:p),manualStatuses:migrateManualStatuses(d),inspection:d.inspection||{},times:d.times||{},snapshots:d.snapshots||{},sources:d.sources||{}};const n=initial();for(const p of d.employees){const name=nameKey(p.name);if(exempt.has(name)||p.dept==='檢驗單位')continue;let target=n.employees.find(x=>x.name===name);if(!target&&departments.includes(p.dept)){target={...p,name};n.employees.push(target)}if(!target)continue;if(p.code)target.code=p.code;for(const [date,rec] of Object.entries(d.days))if(rec[p.id]){(n.days[date]??={})[target.id]=rec[p.id];n.sources[date]=d.source||'舊版資料'}}n.manualStatuses=migrateManualStatuses({days:n.days});return n}}catch{}return initial()}
 let data=load();
-function save(){data.updated=new Date().toISOString();try{localStorage.setItem(KEY,JSON.stringify(data))}catch{alert('瀏覽器儲存失敗，請立即匯出備份。')}render()}
+function save(){data.updated=new Date().toISOString();try{localStorage.setItem(KEY,JSON.stringify(data))}catch{alert('瀏覽器儲存失敗，請立即匯出備份。')}render();queueSync()}
 window.addEventListener('storage',e=>{if(e.key===KEY){data=load();render()}});
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const snapshot=()=>data.snapshots[day]||'09:00';
@@ -127,18 +127,43 @@ const SHARE_KEY='enying-display-keys-v1';
 const randomKey=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
 function readShare(){try{let x=JSON.parse(localStorage.getItem(SHARE_KEY));return x&&/^[a-f0-9]{64}$/.test(x.viewer)&&/^[a-f0-9]{64}$/.test(x.writer)?x:null}catch{return null}}
 function displaySnapshot(){const list=data.employees.filter(p=>p.dept!=='檢驗單位'),ins=inspection();return {date:day,time:snapshot(),imported:!!data.sources[day],rows:departments.filter(d=>d!=='檢驗單位').map(d=>{let people=list.filter(p=>p.dept===d),t=tally(people);return {name:d,counts:['應到','實到','出差','請假','未登記'].map(k=>t[k]),leaves:people.filter(p=>getStatus(p.id)==='請假').map(p=>maskName(p.name)),pending:people.filter(p=>getStatus(p.id)==='未登記').map(p=>maskName(p.name))}}),inspection:ins?{headcount:inspectionHeadcount(ins),vendors:Array.isArray(ins.vendors)?ins.vendors.map(v=>({name:v.name,count:hasVendorCount(v)?Number(v.count):null})):null}:null}}
-function openPublish(){if(!backend().url||!backend().key){alert('跨裝置同步尚未設定；先匯入 Excel 不需要設定。');return openLocalSetup()}
-  let keys=readShare(),url=keys?backend().url+'/tv/'+keys.viewer:'';
-  dialog('發布看板／分享展示連結','<p>將目前選擇的 <b>'+esc(day)+'</b> 看板發布給其他電腦或電視。收到展示連結的人只能觀看，無法修改。<br>請注意：連結能被轉傳，並會顯示已遮蔽的請假及未打卡姓名；只分享給公司內部授權人員。</p><div class="info">每次匯入或補登後，按「發布／更新看板」，原展示連結就會更新，不需要重新傳送。原始 Excel 不會上傳。</div><div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap"><button id="sendBoard" class="primary">發布／更新看板</button><button id="stopBoard" class="outline" '+(!keys?'disabled':'')+'>停用展示連結</button></div><div id="shareResult" style="margin-top:14px" aria-live="polite"></div>');
-  function showLink(msg){$('shareResult').innerHTML='<p>'+esc(msg)+'</p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="displayUrl" readonly style="flex:1;min-width:180px" aria-label="展示連結" value="'+esc(url)+'"><button id="copyBoard" class="outline">複製展示連結</button><a id="openBoard" target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">開啟展示</a></div>';$('copyBoard').onclick=async()=>{try{await navigator.clipboard.writeText(url);$('copyBoard').textContent='已複製'}catch{$('displayUrl').select();$('copyBoard').textContent='請按 Ctrl+C'}}}
-  if(keys?.published)showLink('已建立展示連結。若有新資料，請重新發布。');
-  $('sendBoard').onclick=async()=>{let b=$('sendBoard'),stop=$('stopBoard');b.disabled=stop.disabled=true;$('shareResult').textContent='發布中…';try{if(!keys){keys={viewer:randomKey(),writer:randomKey()};localStorage.setItem(SHARE_KEY,JSON.stringify(keys))}let res=await fetch(backend().url+'/api/boards',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+keys.writer,'X-Admin-Key':backend().key},body:JSON.stringify({viewer:keys.viewer,snapshot:displaySnapshot()})});if(!res.ok)throw Error('發布失敗（'+res.status+'）');keys.published=true;localStorage.setItem(SHARE_KEY,JSON.stringify(keys));url=backend().url+'/tv/'+keys.viewer;showLink('發布成功！展示端會自動讀取最新發布資料。')}catch(e){$('shareResult').textContent=e.message+'，請重試。'}finally{b.disabled=false;stop.disabled=!keys}};
-  $('stopBoard').onclick=async()=>{if(!keys||!confirm('確定停用連結？原連結將無法觀看，下一次發布會建立新連結。'))return;let b=$('stopBoard'),send=$('sendBoard');b.disabled=send.disabled=true;try{let res=await fetch(backend().url+'/api/boards',{method:'DELETE',headers:{'Content-Type':'application/json','Authorization':'Bearer '+keys.writer,'X-Admin-Key':backend().key},body:JSON.stringify({viewer:keys.viewer})});if(!res.ok)throw Error('停用失敗');localStorage.removeItem(SHARE_KEY);keys=null;url='';$('shareResult').textContent='展示連結已停用。'}catch(e){$('shareResult').textContent=e.message+'，請重試。'}finally{send.disabled=false;b.disabled=!keys}};
+
+const SYNC_BASE='https://enying-attendance-board.wanyingc90.workers.dev';
+const DISPLAY_URL='https://wanying-collab.github.io/enying-attendance-board/display.html';
+const SESSION_KEY='enying-publisher-session-v1';
+const session=()=>localStorage.getItem(SESSION_KEY)||'';
+let syncTimer=0,syncBusy=false,syncAgain=false,authAttempt=0;
+const syncStatus=(msg)=>{const x=$('syncStatus');if(x)x.textContent=msg;const y=$('shareResult');if(y)y.textContent=msg};
+async function syncNow(){
+ if(!session()){syncStatus('未授權同步｜可正常使用本機資料');return false}
+ if(day!==dateNow()||!data.sources[day]){syncStatus('尚無今日 Excel 資料');return false}
+ if(syncBusy){syncAgain=true;return false}
+ syncBusy=true;syncStatus('同步中…');
+ try{
+  let r=await fetch(SYNC_BASE+'/api/display',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session()},body:JSON.stringify({snapshot:displaySnapshot()})});
+  if(r.status===401){localStorage.removeItem(SESSION_KEY);syncStatus('授權已過期，請再次授權同步');return false}
+  if(!r.ok)throw Error('HTTP '+r.status);
+  syncStatus('已同步 '+new Date().toLocaleTimeString('zh-TW',{hour12:false}));return true
+ }catch(e){syncStatus('同步失敗，本機資料仍保留；請重試。');return false}
+ finally{syncBusy=false;if(syncAgain){syncAgain=false;queueSync()}}
+}
+function queueSync(){if(!session()||day!==dateNow()||!data.sources[day])return;clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,700)}
+function openPublish(){
+ dialog('固定展示連結','<p>所有電視及同事使用同一個固定網址，不需登入。管理端首次授權後，匯入 Excel 或修改今日出勤會自動同步，不需要再次按發布。</p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="displayUrl" readonly style="flex:1;min-width:180px" aria-label="展示連結" value="'+esc(DISPLAY_URL)+'"><button id="copyBoard" class="outline">複製展示網址</button><a target="_blank" rel="noopener noreferrer" href="'+esc(DISPLAY_URL)+'">開啟展示</a></div><p id="shareResult" class="info">'+(session()?'已授權自動同步':'只需首次使用 GitHub 驗證管理身分，不需要填後端設定。')+'</p><div id="authArea"></div><footer><button id="syncAction" class="primary">'+(session()?'立即同步':'授權自動同步')+'</button>'+(session()?'<button id="syncLogout" class="outline">登出同步授權</button>':'')+'</footer>');
+ $('copyBoard').onclick=async()=>{try{await navigator.clipboard.writeText(DISPLAY_URL);$('copyBoard').textContent='已複製'}catch{$('displayUrl').select()}};
+ $('syncAction').onclick=session()?syncNow:beginAuthorization;
+ if($('syncLogout'))$('syncLogout').onclick=async()=>{try{await fetch(SYNC_BASE+'/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+session()}})}catch{}localStorage.removeItem(SESSION_KEY);syncStatus('未授權同步');openPublish()};
+}
+async function beginAuthorization(){
+ const attempt=++authAttempt;let button=$('syncAction');button.disabled=true;syncStatus('正在取得 GitHub 授權碼…');
+ try{
+ let res=await fetch(SYNC_BASE+'/auth/start',{method:'POST'}),a=await res.json();if(!res.ok||!a.device_code)throw Error('無法取得授權碼');
+ $('authArea').innerHTML='<p>請點下方 GitHub 授權連結，登入網站擁有者帳號，輸入此一次性代碼並確認。</p><p style="font-size:26px;font-weight:bold;letter-spacing:3px">'+esc(a.user_code)+'</p><a class="outline" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">前往 GitHub 授權</a>';
+ syncStatus('等待首次授權完成…');let interval=Math.max(5,Number(a.interval)||5),end=Date.now()+Number(a.expires_in||900)*1000;
+ while(Date.now()<end&&attempt===authAttempt){await new Promise(r=>setTimeout(r,interval*1000));if(attempt!==authAttempt)return;let p=await fetch(SYNC_BASE+'/auth/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_code:a.device_code})}),b=await p.json();if(b.session&&/^[a-f0-9]{64}$/.test(b.session)){localStorage.setItem(SESSION_KEY,b.session);syncStatus('授權成功！');await syncNow();if($('authArea'))openPublish();return}if(b.error==='authorization_pending')continue;if(b.error==='slow_down'){interval+=5;continue}throw Error(b.error||'授權失敗')}
+ throw Error('授權逾時')
+ }catch(e){syncStatus('授權未完成：'+e.message)}finally{if(button)button.disabled=false}
 }
 $('publishBtn').onclick=openPublish;
-
-const BACKEND_KEY='enying-independent-backend-v1';
-function backend(){try{return JSON.parse(localStorage.getItem(BACKEND_KEY))||{url:'',key:''}}catch{return {url:'',key:''}}}
-function validRoster(r){const dep=new Set(departments.filter(d=>d!=='檢驗單位'));if(!r||!Array.isArray(r.employees)||!r.employees.length||r.employees.length>10000||!Array.isArray(r.exempt)||!r.exempt.every(n=>typeof n==='string')||!r.forcedDepartments||!r.lateStart)throw Error('名單設定格式錯誤');let seen=new Set();for(let p of r.employees){if(!p||typeof p.name!=='string'||!p.name.trim()||!dep.has(p.dept)||seen.has(nameKey(p.name)))throw Error('名單有重複姓名或錯誤部門');seen.add(nameKey(p.name));p.name=nameKey(p.name)}for(let [n,d] of Object.entries(r.forcedDepartments))if(!seen.has(n)||!dep.has(d))throw Error('指定部門錯誤');for(let [n,t] of Object.entries(r.lateStart))if(!seen.has(n)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(t))throw Error('上班時點錯誤');return r}
-function openLocalSetup(){let b=backend();dialog('發布設定（選用）','<p>匯入 Excel 不需要任何設定。跨電視同步才需要後端設定；如要更新特殊名單，亦可選用名單檔。</p><label>名單設定 JSON（選填）<input id="privateRoster" type="file" accept=".json"></label><p>目前已載入 '+configRoster.employees.length+' 位固定人員。</p><label>後端 HTTPS 網址<input id="backendUrl" class="field" placeholder="https://..." value="'+esc(b.url)+'"></label><label>後端管理密鑰<input id="backendSecret" class="field" type="password" autocomplete="off" placeholder="至少 32 字元" value="'+esc(b.key)+'"></label><footer><button id="saveLocalSetup" class="primary">儲存本機設定</button></footer>');$('saveLocalSetup').onclick=async()=>{try{let file=$('privateRoster').files[0],url=$('backendUrl').value.trim().replace(/\/$/,''),key=$('backendSecret').value.trim();if(url){let u=new URL(url);if(u.protocol!=='https:'||u.pathname!=='/'||u.search||u.hash||u.username||u.password||key.length<32)throw Error('需要 HTTPS 後端網址及至少 32 字元管理密鑰')}else if(key)throw Error('請填寫後端網址');if(b.url&&b.url!==url&&!confirm('更換後端將建立新的展示連結，確定？'))return;if(file){let r=validRoster(JSON.parse(await file.text()));localStorage.setItem(ROSTER_KEY,JSON.stringify(r));configRoster=r;exempt=new Set(r.exempt);fixedRoster=r.employees.map(p=>({id:'fixed:'+p.name,name:p.name,code:'',dept:p.dept}));rosterMap=new Map(fixedRoster.map(p=>[p.name,p.dept]));for(let p of fixedRoster){let old=data.employees.find(x=>nameKey(x.name)===p.name);if(old)old.dept=p.dept;else data.employees.push({...p})}data.employees=data.employees.filter(p=>!exempt.has(nameKey(p.name)))}if(b.url&&b.url!==url)localStorage.removeItem(SHARE_KEY);localStorage.setItem(BACKEND_KEY,JSON.stringify({url,key}));$('modal').classList.add('hidden');save()}catch(e){alert(e.message)}}}
-$('privateSetupBtn').onclick=openLocalSetup;
+if(session())syncStatus('自動同步已啟用');else syncStatus('本機模式｜首次授權即可同步');
+window.addEventListener('online',queueSync);
